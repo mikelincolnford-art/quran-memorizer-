@@ -1,0 +1,173 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#0f5c58">
+<title>Quran Memorizer</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Quran Memorizer">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Amiri+Quran&family=Noto+Naskh+Arabic:wght@500;700&family=Figtree:wght@400;500;600;700&display=swap">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="app">
+
+<header class="top">
+  <div class="brand">
+    <span class="mark" aria-hidden="true">
+      <svg viewBox="0 0 32 32"><path d="M16 4 19 9.5 25 8 23.5 14 29 17 23.5 20 25 26 19 24.5 16 30 13 24.5 7 26 8.5 20 3 17 8.5 14 7 8 13 9.5Z" fill="currentColor"/><circle cx="16" cy="17" r="5" fill="var(--bar)"/></svg>
+    </span>
+    <div>
+      <h1>Quran Memorizer</h1>
+      <p id="now-title" class="sub">Choose a reciter and a surah</p>
+    </div>
+    <button id="settings-btn" class="icon-btn" aria-label="Colours and display settings" title="Colours &amp; display">
+      <svg viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 0 0 18c1.1 0 2-.9 2-2 0-.5-.2-1-.5-1.3-.3-.4-.5-.8-.5-1.3 0-1.1.9-2 2-2h2.3A4.7 4.7 0 0 0 22 9.7C22 5.9 17.5 3 12 3Z" fill="none" stroke="currentColor" stroke-width="1.8"/><circle cx="7.5" cy="11" r="1.4" fill="currentColor"/><circle cx="10.5" cy="7" r="1.4" fill="currentColor"/><circle cx="15.5" cy="7" r="1.4" fill="currentColor"/></svg>
+    </button>
+  </div>
+
+  <div class="pickers">
+    <label class="field">
+      <span>Reciter (Sheikh)</span>
+      <select id="reciter"></select>
+    </label>
+    <label class="field">
+      <span>Recitation</span>
+      <select id="style"></select>
+    </label>
+    <div class="field surah-field">
+      <span class="label-row">Surah
+        <span class="lang" role="group" aria-label="Surah name language">
+          <button id="lang-ar" type="button" aria-pressed="false">عربي</button>
+          <button id="lang-en" type="button" aria-pressed="true">English</button>
+        </span>
+      </span>
+      <select id="surah" aria-label="Surah"></select>
+      <div class="search">
+        <input id="search" type="search" placeholder="Type a surah to listen… (e.g. Yasin, 36, يس)" autocomplete="off" aria-label="Search surah" aria-controls="results">
+        <ul id="results" role="listbox" hidden></ul>
+      </div>
+    </div>
+  </div>
+</header>
+
+<main id="reader" class="reader" aria-live="off">
+  <div class="empty">
+    <p class="empty-ar">بِسْمِ ٱللَّهِ ٱلرَّحْمَٰنِ ٱلرَّحِيمِ</p>
+    <p>Pick a surah above, then press play. Tap any ayah to start from it.</p>
+  </div>
+</main>
+
+<section class="player" aria-label="Player">
+  <div class="transport">
+    <div class="buttons">
+      <button id="prev" class="small-btn" aria-label="Previous ayah" title="Previous ayah (←)">
+        <svg viewBox="0 0 24 24"><path d="M6 5h2v14H6zM20 5v14L9 12z" fill="currentColor"/></svg>
+      </button>
+      <button id="play" class="small-btn play" aria-label="Play" title="Play / pause (space)">
+        <svg class="i-play" viewBox="0 0 24 24"><path d="M7 4v16l13-8z" fill="currentColor"/></svg>
+        <svg class="i-pause" viewBox="0 0 24 24"><path d="M6 4h4v16H6zM14 4h4v16h-4z" fill="currentColor"/></svg>
+      </button>
+      <button id="next" class="small-btn" aria-label="Next ayah" title="Next ayah (→)">
+        <svg viewBox="0 0 24 24"><path d="M16 5h2v14h-2zM4 5v14l11-7z" fill="currentColor"/></svg>
+      </button>
+    </div>
+    <div class="seek-row">
+      <span id="t-cur" class="time">0:00</span>
+      <input id="seek" type="range" min="0" max="1000" value="0" step="1" aria-label="Position in surah">
+      <span id="t-dur" class="time">0:00</span>
+    </div>
+    <div class="ayah-info"><span id="ayah-label">Ayah —</span><span id="rep-label"></span></div>
+  </div>
+
+  <div class="hold-wrap">
+    <button id="hold" class="hold" disabled aria-label="Press and hold to pause, release to continue">
+      <svg class="ring" viewBox="0 0 100 100" aria-hidden="true"><circle cx="50" cy="50" r="46"/><circle id="gap-ring" cx="50" cy="50" r="46" pathLength="100"/></svg>
+      <svg class="hold-icon" viewBox="0 0 24 24"><path d="M6 4h4v16H6zM14 4h4v16h-4z" fill="currentColor"/></svg>
+      <span id="hold-text">Hold</span>
+    </button>
+    <span class="hold-hint">Press &amp; hold to pause</span>
+  </div>
+
+  <div class="repeat-layer">
+    <div class="rep-row">
+      <button id="rep-toggle" class="toggle" aria-pressed="false">
+        <svg viewBox="0 0 24 24"><path d="M17 3l4 4-4 4V8H7a3 3 0 0 0-3 3v1H2v-1a5 5 0 0 1 5-5h10zM7 21l-4-4 4-4v3h10a3 3 0 0 0 3-3v-1h2v1a5 5 0 0 1-5 5H7z" fill="currentColor"/></svg>
+        <span>Repeat<span class="long"> ayah</span></span>
+      </button>
+      <div class="stepper" role="group" aria-label="Times to play each ayah">
+        <button id="rep-minus" aria-label="Fewer repeats">−</button>
+        <output id="rep-count">3×</output>
+        <button id="rep-plus" aria-label="More repeats">+</button>
+      </div>
+    </div>
+    <label class="gap-row">
+      <span>Pause<span class="long"> between</span></span>
+      <input id="gap" type="range" min="0" max="15" step="1" value="2">
+      <output id="gap-val">2 s</output>
+    </label>
+    <label class="speed-row">
+      <span>Speed</span>
+      <select id="speed">
+        <option value="0.5">0.5× slow</option>
+        <option value="0.6">0.6×</option>
+        <option value="0.75">0.75×</option>
+        <option value="0.9">0.9×</option>
+        <option value="1" selected>1× normal</option>
+        <option value="1.1">1.1×</option>
+        <option value="1.25">1.25×</option>
+        <option value="1.5">1.5×</option>
+        <option value="1.75">1.75×</option>
+        <option value="2">2× fast</option>
+      </select>
+    </label>
+  </div>
+</section>
+
+<footer class="credits">
+  <span>Quran text: <a href="https://tanzil.net" target="_blank" rel="noopener">Tanzil Project · tanzil.net</a></span>
+  <span class="audio-credit">Audio &amp; word timings: <a href="https://quran.com" target="_blank" rel="noopener">Quran.com</a> · <a href="https://quranicaudio.com" target="_blank" rel="noopener">QuranicAudio</a></span>
+</footer>
+</div>
+
+<div id="settings" class="sheet" hidden>
+  <div class="sheet-card" role="dialog" aria-modal="true" aria-labelledby="settings-title">
+    <div class="sheet-head"><h2 id="settings-title">Colours &amp; display</h2><button id="settings-close" class="icon-btn" aria-label="Close">✕</button></div>
+    <p class="note">Words light up in colour as the reciter says them. Each repetition uses the next colour, so you can see which reading you are on.</p>
+    <div class="color-grid">
+      <label>Reading 1<input type="color" id="c0"></label>
+      <label>Reading 2<input type="color" id="c1"></label>
+      <label>Reading 3<input type="color" id="c2"></label>
+      <label>Reading 4<input type="color" id="c3"></label>
+      <label>Unread text<input type="color" id="cbase"></label>
+    </div>
+    <div class="presets" id="presets"></div>
+    <label class="set-row">Arabic text size<input id="fsize" type="range" min="24" max="72" step="2"><output id="fsize-val"></output></label>
+    <div class="set-row">Page
+      <span class="lang" role="group" aria-label="Page colour">
+        <button id="theme-day" type="button">Day</button>
+        <button id="theme-night" type="button">Night</button>
+      </span>
+    </div>
+    <label class="check"><input type="checkbox" id="hide-ahead"> Memory test: hide words until they are recited</label>
+    <label class="check"><input type="checkbox" id="autoscroll" checked> Keep the current ayah in view</label>
+    <label class="check"><input type="checkbox" id="autonext"> Continue to the next surah at the end</label>
+    <div class="sheet-foot"><button id="reset-colors" class="ghost">Reset colours</button><button id="settings-done" class="primary">Done</button></div>
+  </div>
+</div>
+
+<div id="toast" class="toast" role="status" hidden></div>
+
+<script src="data/quran.js"></script>
+<script src="data/reciters.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
