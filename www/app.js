@@ -2,6 +2,7 @@
 'use strict';
 const Updater = window.Capacitor?.isNativePlatform?.() && window.Capacitor.registerPlugin ? window.Capacitor.registerPlugin('CapacitorUpdater') : null;
 if (Updater) Updater.notifyAppReady().catch(() => {}); // without this the app rolls back to the previous version
+const BG = Updater ? window.Capacitor.registerPlugin('BackgroundPlayback') : null; // keeps playing with the screen off (Android)
 const API = 'https://api.qurancdn.com/api/qdc/audio/reciters';
 const Q = window.QURAN;
 const $ = s => document.querySelector(s);
@@ -73,7 +74,7 @@ function makeAudio() {
 let audio = makeAudio();
 const st = {surah: 0, ayahs: [], dur: 0, cur: 0, rep: 0, active: false, held: false, gapLeft: 0, gapTotal: 0,
   token: 0, ready: false, lastCur: -1, lastRep: -1, userScrollAt: 0, autoScrollAt: 0, lastKeep: 0, ended: false,
-  target: null, targetTries: 0, targetAt: 0};
+  target: null, targetTries: 0, targetAt: 0, endTimer: null, fadeFrom: 0, forceKeep: false};
 let reciters = [];
 let wordEls = [], ayahEls = [];
 
@@ -157,8 +158,20 @@ function buildAyahs(s, file) {
     const from = v.timestamp_from ?? (out[a - 2]?.to ?? 0), to = v.timestamp_to ?? from;
     let last = from; // fill gaps so every word has a time
     for (const w of words) { if (w.s === Infinity) { w.s = last; w.e = last; } last = w.e; }
-    out.push({from, to, words});
+    out.push({from, to, words, lastE: words.reduce((m, w) => Math.max(m, w.e), from)});
   }
+  // Exact play window of each ayah, based on the words: start just before the first word, stop shortly
+  // after the last word and always before the next ayah's first sound (the ayah markers in the data can
+  // be a little late, which made a repeat catch the first letter of the next ayah).
+  out.forEach((a, i) => {
+    const s0 = Math.min(a.from, a.words[0]?.s ?? a.from);
+    if (i === 0) a.start = Math.max(0, s0);
+    else { const lo = out[i - 1].lastE; a.start = Math.max(0, lo <= s0 ? Math.max(lo, s0 - 80) : s0 - 30); }
+  });
+  out.forEach((a, i) => {
+    a.end = i < out.length - 1 ? Math.min(a.lastE + 300, out[i + 1].start - 15) : Math.max(a.to, a.lastE + 300);
+    a.end = Math.max(a.end, a.start + 300);
+  });
   return out;
 }
 
@@ -190,7 +203,7 @@ async function loadSurah(s, {play = false, keepAyah = false} = {}) {
     audio.playbackRate = audio.defaultPlaybackRate = S.speed;
     st.dur = audio.duration * 1000 || st.dur;
     st.ready = true;
-    seekTo(st.ayahs[st.cur]?.from || 0);
+    seekTo(st.ayahs[st.cur]?.start || 0);
     $('#hold').disabled = !st.active;
     setStatus('');
     paint(true);
@@ -208,15 +221,16 @@ async function loadSurah(s, {play = false, keepAyah = false} = {}) {
 // Phones sometimes ignore a jump while the recording is still loading. We remember where we wanted
 // to be and keep asking until the player is really there; meanwhile ayah logic waits.
 function seekTo(ms) {
-  st.target = Math.max(0, ms); st.targetTries = 0; st.targetAt = performance.now();
+  clearTimeout(st.endTimer); st.endTimer = null;
+  st.target = Math.max(0, ms); st.targetTries = 0; st.targetAt = performance.now(); st.fadeFrom = -1;
   try { audio.currentTime = st.target / 1000; } catch (e) {}
 }
 function settleSeek(now) {
   if (st.target === null) return true;
   const t = audio.currentTime * 1000;
-  if (Math.abs(t - st.target) < 1200) { st.target = null; return true; }
-  if (!audio.seeking && now - st.targetAt > 700) {
-    if (++st.targetTries > 8) { st.target = null; st.cur = ayahAt(t); return true; } // give up: follow the audio
+  if (Math.abs(t - st.target) < 2500) { st.target = null; return true; }
+  if (!audio.seeking && now - st.targetAt > 900) {
+    if (++st.targetTries > 5) { st.target = null; st.cur = ayahAt(t); return true; } // give up: follow the audio
     st.targetAt = now;
     try { audio.currentTime = st.target / 1000; } catch (e) {}
   }
@@ -248,11 +262,12 @@ function syncPlayBtn() {
   $('#hold').disabled = !st.active || !st.ready;
   if ('mediaSession' in navigator) navigator.mediaSession.playbackState = st.active ? 'playing' : 'paused';
   syncWake();
+  syncBackground();
 }
 function goAyah(i, autoplay = true) {
   if (!st.ayahs.length) return;
   st.cur = clamp(i, 0, st.ayahs.length - 1); st.rep = 0; st.gapLeft = 0; st.ended = false;
-  seekTo(st.ayahs[st.cur].from);
+  seekTo(st.ayahs[st.cur].start);
   st.userScrollAt = 0;
   if (autoplay && !st.active) start();
   else if (st.active && !st.held) audio.play().catch(() => {});
@@ -260,24 +275,27 @@ function goAyah(i, autoplay = true) {
 }
 function ayahAt(t) {
   const A = st.ayahs; let i = clamp(st.cur, 0, A.length - 1);
-  if (t >= A[i].from && t < A[i].to) return i;
+  if (t >= A[i].start && (i + 1 >= A.length || t < A[i + 1].start)) return i;
   let lo = 0, hi = A.length - 1;
-  while (lo < hi) { const m = (lo + hi + 1) >> 1; if (A[m].from <= t) lo = m; else hi = m - 1; }
+  while (lo < hi) { const m = (lo + hi + 1) >> 1; if (A[m].start <= t) lo = m; else hi = m - 1; }
   return lo;
 }
 function ayahEnded() {
+  clearTimeout(st.endTimer); st.endTimer = null;
   const count = S.repeatOn ? S.repeatCount : 1;
   if (S.repeatOn && st.rep + 1 < count) {
     st.rep++;
-    if (S.gap > 0) { audio.pause(); st.gapLeft = st.gapTotal = S.gap * 1000; seekTo(st.ayahs[st.cur].from); }
-    else { seekTo(st.ayahs[st.cur].from); if (audio.paused && !st.held) audio.play().catch(() => {}); }
+    audio.volume = 0; // silent while jumping back, fades in again
+    if (S.gap > 0) { audio.pause(); st.gapLeft = st.gapTotal = S.gap * 1000; seekTo(st.ayahs[st.cur].start); }
+    else { seekTo(st.ayahs[st.cur].start); if (audio.paused && !st.held) audio.play().catch(() => {}); }
     paint(true);
     return;
   }
   st.rep = 0;
+  audio.volume = 1; // moving on to the next ayah: full volume again after the short fade-out
   if (st.cur + 1 < st.ayahs.length) {
     st.cur++;
-    if (audio.ended || audio.paused) { seekTo(st.ayahs[st.cur].from); if (!st.held) audio.play().catch(() => {}); }
+    if (audio.ended || audio.paused) { seekTo(st.ayahs[st.cur].start); if (!st.held) audio.play().catch(() => {}); }
     paint(true);
   } else surahEnded();
 }
@@ -310,23 +328,45 @@ window.addEventListener('blur', () => releaseHold(false));
 
 /* ---------- main loop: repeats, gaps and word colours ---------- */
 let lastFrame = performance.now();
-function frame(now) {
-  const dt = now - lastFrame; lastFrame = now;
+let lastCtl = performance.now();
+function control(now) {
+  const dt = Math.min(now - lastCtl, 1500); lastCtl = now;
   if (st.ready && st.active && !st.held) {
     if (st.gapLeft > 0) {
       st.gapLeft -= dt;
-      if (st.gapLeft <= 0) { st.gapLeft = 0; if (st.target === null) seekTo(st.ayahs[st.cur].from); audio.play().catch(() => {}); }
+      if (st.gapLeft <= 0) { st.gapLeft = 0; if (st.target === null) seekTo(st.ayahs[st.cur].start); audio.play().catch(() => {}); }
     } else if (settleSeek(now) && !audio.paused && !audio.seeking) {
       const t = audio.currentTime * 1000;
-      if (S.repeatOn) { if (t >= st.ayahs[st.cur].to - 15) ayahEnded(); }
-      else st.cur = ayahAt(t);
+      if (st.fadeFrom === -1) st.fadeFrom = now; // seek finished: fade in
+      if (S.repeatOn) {
+        const left = st.ayahs[st.cur].end - t;
+        if (left <= 0) ayahEnded();
+        else {
+          if (left < 70) audio.volume = Math.max(0, left / 70); // short fade-out, no clipped letters
+          if (left < 400 && !st.endTimer) { // exact stop even between screen refreshes
+            const key = st.cur + ':' + st.rep;
+            st.endTimer = setTimeout(() => {
+              st.endTimer = null;
+              if (st.cur + ':' + st.rep !== key || !st.active || st.held || st.gapLeft > 0 || st.target !== null || !S.repeatOn) return;
+              if (audio.currentTime * 1000 >= st.ayahs[st.cur].end - 30) ayahEnded();
+            }, Math.max(0, left / (audio.playbackRate || 1) - 5));
+          }
+        }
+      } else st.cur = ayahAt(t);
     }
   }
   if (st.target !== null && !(st.ready && st.active && !st.held && st.gapLeft <= 0)) settleSeek(now);
+  if (st.fadeFrom > 0) { const v = Math.min(1, (now - st.fadeFrom) / 120); if (!(S.repeatOn && st.ayahs[st.cur] && st.ayahs[st.cur].end - audio.currentTime * 1000 < 70)) audio.volume = v; if (v >= 1) st.fadeFrom = 0; }
+  else if (!S.repeatOn && st.fadeFrom === 0 && audio.volume < 1) audio.volume = 1;
+}
+function frame(now) {
+  control(now);
   paint(false);
   if (st.ready && (st.active || st.forceKeep)) keepInView(now);
   requestAnimationFrame(frame);
 }
+// With the screen off the browser stops drawing frames, so run the repeat logic on a timer too.
+setInterval(() => { if (document.hidden) control(performance.now()); }, 50);
 
 function paint(force) {
   if (!st.ayahs.length || !ayahEls.length) return;
@@ -346,7 +386,7 @@ function paint(force) {
   const inGap = st.gapLeft > 0, words = wordEls[i];
   let nowK = -1;
   for (let k = 0; k < words.length; k++) {
-    const w = a.words[k], spoken = !inGap && !st.ended && t >= w.s && t >= a.from - 200;
+    const w = a.words[k], spoken = !inGap && !st.ended && t >= w.s && t >= a.start - 50;
     if (spoken) nowK = k;
     words[k].classList.toggle('sp', spoken || st.ended);
   }
@@ -363,13 +403,16 @@ function paint(force) {
 function keepInView(now) {
   if (!S.autoscroll || now - st.lastKeep < 300) return;
   st.lastKeep = now; st.forceKeep = false;
-  if (now - st.userScrollAt < 5000 || now - st.autoScrollAt < 1000) return; // the user is reading elsewhere, or we are already scrolling
+  if (now - st.userScrollAt < 5000 || now - st.autoScrollAt < 600) return; // the user is reading elsewhere, or we are already scrolling
   const box = $('#reader'), word = ayahEls[st.cur]?.querySelector('.w.now'), el = word || ayahEls[st.cur]?.querySelector('.w');
   if (!el) return;
   const r = el.getBoundingClientRect(), b = box.getBoundingClientRect(), top = r.top - b.top;
-  if (top >= b.height * 0.12 && r.bottom - b.top <= b.height * 0.75) return; // already comfortably visible
+  const delta = top - b.height * 0.32; // keep the reading line about a third of the way down
+  if (Math.abs(delta) < r.height * 0.75) return; // already on that line
+  const goal = clamp(box.scrollTop + delta, 0, box.scrollHeight - box.clientHeight);
+  if (Math.abs(goal - box.scrollTop) < 4) return; // top or bottom of the page
   st.autoScrollAt = now;
-  box.scrollTo({top: Math.max(0, box.scrollTop + top - b.height * 0.3), behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth'});
+  box.scrollTo({top: goal, behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth'});
 }
 ['wheel', 'touchmove'].forEach(ev => $('#reader').addEventListener(ev, () => st.userScrollAt = performance.now(), {passive: true}));
 $('#reader').addEventListener('keydown', e => { if (['PageUp', 'PageDown', 'Home', 'End', 'ArrowUp', 'ArrowDown'].includes(e.key)) st.userScrollAt = performance.now(); });
@@ -419,6 +462,15 @@ $('#lock-close').addEventListener('click', closeLock);
 $('#lock').addEventListener('click', e => { if (e.target.id === 'lock') closeLock(); });
 document.addEventListener('keydown', e => { if (e.key === 'Escape' && !$('#lock').hidden) closeLock(); });
 
+/* ---------- keep playing with the screen off (Android app) ---------- */
+let bgOn = false;
+function bgInfo() { const s = st.surah || S.surah; return {title: `Surah ${Q.surahs[s - 1][1]}`, text: reciterName() || 'Quran Memorizer'}; }
+function syncBackground(refresh) {
+  if (!BG) return;
+  if (st.active && (!bgOn || refresh)) { bgOn = true; BG.start(bgInfo()).catch(() => {}); }
+  else if (!st.active && bgOn) { bgOn = false; BG.stop().catch(() => {}); }
+}
+
 /* ---------- keep the screen on while playing ---------- */
 let wakeLock = null;
 async function syncWake() {
@@ -436,6 +488,7 @@ function updateTitles() {
   const title = `${s}. ${tn} · سورة ${ar}`;
   $('#now-title').textContent = `${title} — ${reciterName()}`;
   document.title = `${tn} · Quran Memorizer`;
+  if (bgOn) syncBackground(true);
   if ('mediaSession' in navigator && window.MediaMetadata) navigator.mediaSession.metadata = new MediaMetadata({title: `Surah ${tn}`, artist: reciterName(), album: 'Quran Memorizer'});
 }
 
