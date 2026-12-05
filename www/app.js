@@ -1,5 +1,7 @@
 {
 'use strict';
+const Updater = window.Capacitor?.isNativePlatform?.() && window.Capacitor.registerPlugin ? window.Capacitor.registerPlugin('CapacitorUpdater') : null;
+if (Updater) Updater.notifyAppReady().catch(() => {}); // without this the app rolls back to the previous version
 const API = 'https://api.qurancdn.com/api/qdc/audio/reciters';
 const Q = window.QURAN;
 const $ = s => document.querySelector(s);
@@ -14,7 +16,7 @@ const PRESETS = {
 
 /* ---------- saved settings ---------- */
 const DEFAULTS = {reciter: 7, surah: 1, lang: 'en', speed: 1, repeatOn: false, repeatCount: 3, gap: 2,
-  colors: [...DEFAULT_COLORS], base: DEFAULT_BASE, fs: null, page: 'day', hideAhead: false, autoscroll: true, autonext: false};
+  colors: [...DEFAULT_COLORS], base: DEFAULT_BASE, uline: null, fs: null, page: 'day', hideAhead: false, autoscroll: true, autonext: false};
 let S = {...DEFAULTS};
 try { Object.assign(S, JSON.parse(localStorage.getItem('qm-settings') || '{}')); } catch (e) {}
 const save = () => { try { localStorage.setItem('qm-settings', JSON.stringify(S)); } catch (e) {} };
@@ -61,11 +63,17 @@ function searchSurahs(q) {
 }
 
 /* ---------- state ---------- */
-const audio = new Audio();
-audio.preload = 'auto';
-audio.preservesPitch = true;
+function makeAudio() {
+  const a = new Audio();
+  a.preload = 'auto';
+  a.preservesPitch = true;
+  a.addEventListener('ended', () => { if (a === audio && st.active) { if (S.repeatOn) ayahEnded(); else surahEnded(); } });
+  return a;
+}
+let audio = makeAudio();
 const st = {surah: 0, ayahs: [], dur: 0, cur: 0, rep: 0, active: false, held: false, gapLeft: 0, gapTotal: 0,
-  token: 0, ready: false, lastCur: -1, lastRep: -1, userScrollAt: 0, ended: false};
+  token: 0, ready: false, lastCur: -1, lastRep: -1, userScrollAt: 0, autoScrollAt: 0, lastKeep: 0, ended: false,
+  target: null, targetTries: 0, targetAt: 0};
 let reciters = [];
 let wordEls = [], ayahEls = [];
 
@@ -158,7 +166,7 @@ function buildAyahs(s, file) {
 async function loadSurah(s, {play = false, keepAyah = false} = {}) {
   const token = ++st.token;
   const wasAyah = keepAyah ? st.cur : 0;
-  audio.pause(); st.ready = false; st.gapLeft = 0; st.ended = false;
+  audio.pause(); st.ready = false; st.gapLeft = 0; st.ended = false; st.target = null;
   if (st.surah !== s) { renderSurah(s); st.surah = s; }
   S.surah = s; save();
   $('#surah').value = s;
@@ -170,13 +178,19 @@ async function loadSurah(s, {play = false, keepAyah = false} = {}) {
     if (token !== st.token) return;
     st.ayahs = buildAyahs(s, file);
     st.dur = file.duration || st.ayahs.at(-1).to;
-    audio.src = file.audio_url;
-    audio.playbackRate = audio.defaultPlaybackRate = S.speed;
-    await new Promise((ok, bad) => { audio.addEventListener('loadedmetadata', ok, {once: true}); audio.addEventListener('error', bad, {once: true}); });
+    for (let attempt = 0; ; attempt++) {
+      const old = audio; old.pause(); old.removeAttribute('src'); try { old.load(); } catch (e) {}
+      audio = makeAudio();
+      audio.src = file.audio_url;
+      audio.playbackRate = audio.defaultPlaybackRate = S.speed;
+      try { await waitForAudio(audio, 25000); break; }
+      catch (e) { if (token !== st.token) return; if (attempt >= 1) throw e; }
+    }
     if (token !== st.token) return;
+    audio.playbackRate = audio.defaultPlaybackRate = S.speed;
     st.dur = audio.duration * 1000 || st.dur;
     st.ready = true;
-    audio.currentTime = (st.ayahs[st.cur]?.from || 0) / 1000;
+    seekTo(st.ayahs[st.cur]?.from || 0);
     $('#hold').disabled = !st.active;
     setStatus('');
     paint(true);
@@ -188,6 +202,34 @@ async function loadSurah(s, {play = false, keepAyah = false} = {}) {
     setStatus('Audio could not load');
     toast('Could not load the recitation. Check your internet connection and try again.');
   }
+}
+
+/* ---------- reliable seeking ---------- */
+// Phones sometimes ignore a jump while the recording is still loading. We remember where we wanted
+// to be and keep asking until the player is really there; meanwhile ayah logic waits.
+function seekTo(ms) {
+  st.target = Math.max(0, ms); st.targetTries = 0; st.targetAt = performance.now();
+  try { audio.currentTime = st.target / 1000; } catch (e) {}
+}
+function settleSeek(now) {
+  if (st.target === null) return true;
+  const t = audio.currentTime * 1000;
+  if (Math.abs(t - st.target) < 1200) { st.target = null; return true; }
+  if (!audio.seeking && now - st.targetAt > 700) {
+    if (++st.targetTries > 8) { st.target = null; st.cur = ayahAt(t); return true; } // give up: follow the audio
+    st.targetAt = now;
+    try { audio.currentTime = st.target / 1000; } catch (e) {}
+  }
+  return false;
+}
+function waitForAudio(a, ms) {
+  return new Promise((ok, bad) => {
+    if (a.readyState >= 1) return ok();
+    const done = f => () => { clearTimeout(timer); a.removeEventListener('loadedmetadata', yes); a.removeEventListener('error', no); f(); };
+    const yes = done(ok), no = done(() => bad(a.error || Error('audio error')));
+    const timer = setTimeout(done(() => bad(Error('audio timeout'))), ms);
+    a.addEventListener('loadedmetadata', yes); a.addEventListener('error', no);
+  });
 }
 
 /* ---------- playback control ---------- */
@@ -210,7 +252,7 @@ function syncPlayBtn() {
 function goAyah(i, autoplay = true) {
   if (!st.ayahs.length) return;
   st.cur = clamp(i, 0, st.ayahs.length - 1); st.rep = 0; st.gapLeft = 0; st.ended = false;
-  audio.currentTime = st.ayahs[st.cur].from / 1000;
+  seekTo(st.ayahs[st.cur].from);
   st.userScrollAt = 0;
   if (autoplay && !st.active) start();
   else if (st.active && !st.held) audio.play().catch(() => {});
@@ -227,15 +269,15 @@ function ayahEnded() {
   const count = S.repeatOn ? S.repeatCount : 1;
   if (S.repeatOn && st.rep + 1 < count) {
     st.rep++;
-    if (S.gap > 0) { audio.pause(); st.gapLeft = st.gapTotal = S.gap * 1000; audio.currentTime = st.ayahs[st.cur].from / 1000; }
-    else { audio.currentTime = st.ayahs[st.cur].from / 1000; if (audio.paused && !st.held) audio.play().catch(() => {}); }
+    if (S.gap > 0) { audio.pause(); st.gapLeft = st.gapTotal = S.gap * 1000; seekTo(st.ayahs[st.cur].from); }
+    else { seekTo(st.ayahs[st.cur].from); if (audio.paused && !st.held) audio.play().catch(() => {}); }
     paint(true);
     return;
   }
   st.rep = 0;
   if (st.cur + 1 < st.ayahs.length) {
     st.cur++;
-    if (audio.ended || audio.paused) { audio.currentTime = st.ayahs[st.cur].from / 1000; if (!st.held) audio.play().catch(() => {}); }
+    if (audio.ended || audio.paused) { seekTo(st.ayahs[st.cur].from); if (!st.held) audio.play().catch(() => {}); }
     paint(true);
   } else surahEnded();
 }
@@ -244,10 +286,6 @@ function surahEnded() {
   st.active = false; st.ended = true; audio.pause(); syncPlayBtn(); paint(true);
   setStatus('Surah finished');
 }
-audio.addEventListener('ended', () => {
-  if (!st.active) return;
-  if (S.repeatOn) ayahEnded(); else surahEnded();
-});
 
 /* ---------- hold-to-pause ---------- */
 const holdBtn = $('#hold');
@@ -277,14 +315,16 @@ function frame(now) {
   if (st.ready && st.active && !st.held) {
     if (st.gapLeft > 0) {
       st.gapLeft -= dt;
-      if (st.gapLeft <= 0) { st.gapLeft = 0; audio.currentTime = st.ayahs[st.cur].from / 1000; audio.play().catch(() => {}); }
-    } else if (!audio.paused && !audio.seeking) {
+      if (st.gapLeft <= 0) { st.gapLeft = 0; if (st.target === null) seekTo(st.ayahs[st.cur].from); audio.play().catch(() => {}); }
+    } else if (settleSeek(now) && !audio.paused && !audio.seeking) {
       const t = audio.currentTime * 1000;
       if (S.repeatOn) { if (t >= st.ayahs[st.cur].to - 15) ayahEnded(); }
       else st.cur = ayahAt(t);
     }
   }
+  if (st.target !== null && !(st.ready && st.active && !st.held && st.gapLeft <= 0)) settleSeek(now);
   paint(false);
+  if (st.ready && (st.active || st.forceKeep)) keepInView(now);
   requestAnimationFrame(frame);
 }
 
@@ -294,7 +334,7 @@ function paint(force) {
   if (force || i !== st.lastCur) {
     ayahEls.forEach((el, k) => { el.classList.toggle('done', k < i); el.classList.toggle('cur', k === i); });
     if (wordEls[st.lastCur] && st.lastCur !== i) wordEls[st.lastCur].forEach(w => w.classList.remove('now', 'sp'));
-    if (i !== st.lastCur) scrollToAyah(i);
+    if (i !== st.lastCur) { st.lastKeep = 0; st.forceKeep = true; }
     st.lastCur = i; st.lastRep = -1;
   }
   if (st.rep !== st.lastRep) {
@@ -320,14 +360,19 @@ function paint(force) {
   $('#rep-label').textContent = S.repeatOn ? `Reading ${st.rep + 1} of ${S.repeatCount}` + (inGap ? ` · next in ${Math.ceil(st.gapLeft / 1000)} s` : '') : '';
   $('#gap-ring').style.strokeDashoffset = inGap ? 100 - (100 * st.gapLeft / st.gapTotal) : 100;
 }
-function scrollToAyah(i) {
-  if (!S.autoscroll || performance.now() - st.userScrollAt < 3500) return;
-  const el = ayahEls[i], box = $('#reader');
+function keepInView(now) {
+  if (!S.autoscroll || now - st.lastKeep < 300) return;
+  st.lastKeep = now; st.forceKeep = false;
+  if (now - st.userScrollAt < 5000 || now - st.autoScrollAt < 1000) return; // the user is reading elsewhere, or we are already scrolling
+  const box = $('#reader'), word = ayahEls[st.cur]?.querySelector('.w.now'), el = word || ayahEls[st.cur]?.querySelector('.w');
   if (!el) return;
-  const r = el.getBoundingClientRect(), b = box.getBoundingClientRect();
-  if (r.top < b.top + 40 || r.bottom > b.bottom - 40) box.scrollTo({top: box.scrollTop + r.top - b.top - b.height * 0.3, behavior: 'smooth'});
+  const r = el.getBoundingClientRect(), b = box.getBoundingClientRect(), top = r.top - b.top;
+  if (top >= b.height * 0.12 && r.bottom - b.top <= b.height * 0.75) return; // already comfortably visible
+  st.autoScrollAt = now;
+  box.scrollTo({top: Math.max(0, box.scrollTop + top - b.height * 0.3), behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth'});
 }
 ['wheel', 'touchmove'].forEach(ev => $('#reader').addEventListener(ev, () => st.userScrollAt = performance.now(), {passive: true}));
+$('#reader').addEventListener('keydown', e => { if (['PageUp', 'PageDown', 'Home', 'End', 'ArrowUp', 'ArrowDown'].includes(e.key)) st.userScrollAt = performance.now(); });
 
 /* ---------- free month & one-time unlock (off in the free test version) ---------- */
 const CFG = Object.assign({version: '', paidMode: false, trialDays: 30, price: '$5'}, window.APP_CONFIG || {});
@@ -363,7 +408,7 @@ function syncPlan() {
   const locked = Plan.locked();
   document.body.classList.toggle('locked', locked);
   if (locked && S.repeatOn) { S.repeatOn = false; st.rep = 0; st.gapLeft = 0; save(); syncRepeat(); }
-  let line = `Version ${CFG.version}` + (PREVIEW ? ' · paid-mode preview' : '');
+  let line = `Version ${CFG.version}` + (CFG.webVersion ? ` · build ${CFG.webVersion}` : '') + (PREVIEW ? ' · paid-mode preview' : '');
   if (Plan.paid()) line += Plan.unlocked() ? ' · Full version unlocked' : locked ? ' · Free month ended' : ` · Free trial: ${Plan.daysLeft()} day${Plan.daysLeft() === 1 ? '' : 's'} left`;
   else line += ' · All features free';
   $('#plan-line').textContent = line;
@@ -434,7 +479,7 @@ let seeking = false;
 $('#seek').addEventListener('input', e => { seeking = true; const t = e.target.value / 1000 * st.dur; $('#t-cur').textContent = fmt(t); });
 $('#seek').addEventListener('change', e => {
   seeking = false; if (!st.ready) return;
-  const t = e.target.value / 1000 * st.dur; audio.currentTime = t / 1000;
+  const t = e.target.value / 1000 * st.dur; seekTo(t);
   st.cur = ayahAt(t); st.rep = 0; st.gapLeft = 0; st.ended = false; st.userScrollAt = 0; paint(true);
 });
 
@@ -471,6 +516,7 @@ function applyLook() {
   const r = document.documentElement.style;
   S.colors.forEach((c, k) => r.setProperty('--c' + k, c));
   r.setProperty('--base', S.base);
+  if (S.uline) r.setProperty('--uline', S.uline); else r.removeProperty('--uline');
   if (S.fs) r.setProperty('--fs', S.fs + 'px'); else r.removeProperty('--fs');
   document.documentElement.dataset.page = S.page;
   $('#reader').classList.toggle('hide-ahead', S.hideAhead);
@@ -479,6 +525,7 @@ function applyLook() {
 function syncSettings() {
   S.colors.forEach((c, k) => $('#c' + k).value = c);
   $('#cbase').value = S.base;
+  $('#culine').value = S.uline || S.colors[0]; $('#uline-follow').checked = !S.uline;
   const fs = S.fs || parseInt(getComputedStyle(document.documentElement).getPropertyValue('--fs')) || 40;
   $('#fsize').value = fs; $('#fsize-val').textContent = fs + ' px';
   $('#theme-day').setAttribute('aria-pressed', S.page === 'day'); $('#theme-night').setAttribute('aria-pressed', S.page === 'night');
@@ -489,6 +536,8 @@ $('#presets').innerHTML = Object.entries(PRESETS).map(([name, cs]) => `<button t
 $('#presets').addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; S.colors = [...PRESETS[b.dataset.p]]; save(); applyLook(); syncSettings(); });
 [0, 1, 2, 3].forEach(k => $('#c' + k).addEventListener('input', e => { S.colors[k] = e.target.value; save(); applyLook(); }));
 $('#cbase').addEventListener('input', e => { S.base = e.target.value; save(); applyLook(); });
+$('#culine').addEventListener('input', e => { S.uline = e.target.value; $('#uline-follow').checked = false; save(); applyLook(); });
+$('#uline-follow').addEventListener('change', e => { S.uline = e.target.checked ? null : $('#culine').value; save(); applyLook(); });
 $('#fsize').addEventListener('input', e => { S.fs = +e.target.value; $('#fsize-val').textContent = S.fs + ' px'; save(); applyLook(); });
 $('#theme-day').addEventListener('click', () => { S.page = 'day'; S.base = S.base === '#7f8f93' ? DEFAULT_BASE : S.base; save(); applyLook(); syncSettings(); });
 $('#theme-night').addEventListener('click', () => { S.page = 'night'; S.base = S.base === DEFAULT_BASE ? '#7f8f93' : S.base; save(); applyLook(); syncSettings(); });
@@ -496,7 +545,7 @@ $('#hide-ahead').addEventListener('change', e => { S.hideAhead = e.target.checke
 $('#autoscroll').addEventListener('change', e => { S.autoscroll = e.target.checked; save(); });
 $('#autonext').addEventListener('change', e => { S.autonext = e.target.checked; save(); });
 $('#wakelock').addEventListener('change', e => { S.wakelock = e.target.checked; save(); syncWake(); });
-$('#reset-colors').addEventListener('click', () => { S.colors = [...DEFAULT_COLORS]; S.base = S.page === 'night' ? '#7f8f93' : DEFAULT_BASE; save(); applyLook(); syncSettings(); });
+$('#reset-colors').addEventListener('click', () => { S.colors = [...DEFAULT_COLORS]; S.uline = null; S.base = S.page === 'night' ? '#7f8f93' : DEFAULT_BASE; save(); applyLook(); syncSettings(); });
 const openSettings = () => { syncSettings(); $('#settings').hidden = false; $('#settings-close').focus(); };
 const closeSettings = () => { $('#settings').hidden = true; $('#settings-btn').focus(); };
 $('#settings-btn').addEventListener('click', openSettings);
@@ -504,6 +553,31 @@ $('#settings-close').addEventListener('click', closeSettings);
 $('#settings-done').addEventListener('click', closeSettings);
 $('#settings').addEventListener('click', e => { if (e.target.id === 'settings') closeSettings(); });
 document.addEventListener('keydown', e => { if (e.key === 'Escape' && !$('#settings').hidden) closeSettings(); });
+
+/* ---------- over-the-air updates (phone app only) ---------- */
+// New app screens are published to the GitHub release "web-latest" (www.zip). The phone app checks it,
+// downloads in the background and switches to it on the next start (or right away with "Restart now").
+let lastUpdateCheck = 0, readyBundle = null;
+async function checkForUpdate() {
+  if (!Updater || !CFG.updateRepo || Date.now() - lastUpdateCheck < 30 * 60000) return;
+  lastUpdateCheck = Date.now();
+  try {
+    const r = await fetch(`https://api.github.com/repos/${CFG.updateRepo}/releases/tags/web-latest`, {cache: 'no-store'});
+    if (!r.ok) return;
+    const j = await r.json(), latest = parseInt(String(j.name || '').replace(/\D/g, ''), 10);
+    const zip = (j.assets || []).find(a => a.name === 'www.zip');
+    if (!zip || !latest || latest <= (+CFG.webVersion || 0)) return;
+    const bundle = await Updater.download({version: String(latest), url: zip.browser_download_url});
+    await Updater.next({id: bundle.id}); // used automatically next time the app starts
+    readyBundle = bundle; $('#update-bar').hidden = false;
+  } catch (e) { console.warn('update check failed', e); }
+}
+$('#update-now').addEventListener('click', () => { if (readyBundle) { stop(); Updater.set({id: readyBundle.id}).catch(() => toast('Update will be used next time you open the app.')); } });
+$('#update-later').addEventListener('click', () => { $('#update-bar').hidden = true; toast('The update will be used next time you open the app.'); });
+if (Updater) {
+  setTimeout(checkForUpdate, 4000);
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') checkForUpdate(); });
+}
 
 /* ---------- start ---------- */
 const NATIVE = !!window.Capacitor?.isNativePlatform?.();

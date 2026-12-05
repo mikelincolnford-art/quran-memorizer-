@@ -1,0 +1,30 @@
+# Over-the-air update: zips the app screens (www/) and publishes them to the "web-latest" release.
+# Installed phone apps check this release, download it in the background and use it on the next start.
+name: Over-the-air update
+on:
+  push:
+    branches: [main]
+    paths: ['www/**', '.github/workflows/ota.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency: { group: ota, cancel-in-progress: false }
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - name: Stamp build number and zip
+        run: |
+          N=$(git rev-list --count HEAD)
+          echo "BUILD_NUMBER=$N" >> "$GITHUB_ENV"
+          sed -i "s/webVersion: 0,/webVersion: $N,/" www/config.js
+          grep -q "webVersion: $N," www/config.js
+          (cd www && zip -qr ../www.zip . -x 'sw.js')
+      - name: Publish to the web-latest release
+        env: { GH_TOKEN: '${{ github.token }}' }
+        run: |
+          gh release view web-latest >/dev/null 2>&1 || gh release create web-latest --prerelease --title "web-0" --notes "Over-the-air app update used by installed phone apps."
+          gh release upload web-latest www.zip --clobber
+          gh release edit web-latest --title "web-${BUILD_NUMBER}" --notes "Over-the-air app update, build ${BUILD_NUMBER}."

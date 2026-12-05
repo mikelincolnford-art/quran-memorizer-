@@ -148,7 +148,9 @@
       <label>Reading 3<input type="color" id="c2"></label>
       <label>Reading 4<input type="color" id="c3"></label>
       <label>Unread text<input type="color" id="cbase"></label>
+      <label>Underline<input type="color" id="culine"></label>
     </div>
+    <label class="check"><input type="checkbox" id="uline-follow" checked> Underline uses the reading colour</label>
     <div class="presets" id="presets"></div>
     <label class="set-row">Arabic text size<input id="fsize" type="range" min="24" max="72" step="2"><output id="fsize-val"></output></label>
     <div class="set-row">Page
@@ -176,6 +178,12 @@
     <button id="buy" class="primary wide"></button>
     <div class="sheet-foot"><button id="restore" class="ghost">Restore purchase</button><button id="lock-close" class="ghost">Not now</button></div>
   </div>
+</div>
+
+<div id="update-bar" class="update-bar" role="status" hidden>
+  <span>A new version is ready.</span>
+  <button id="update-now" class="primary">Restart now</button>
+  <button id="update-later" class="ghost">Later</button>
 </div>
 
 <div id="toast" class="toast" role="status" hidden></div>

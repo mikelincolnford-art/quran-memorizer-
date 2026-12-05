@@ -10,7 +10,8 @@
   "dependencies": {
     "@capacitor/android": "^9.1.0",
     "@capacitor/core": "^9.1.0",
-    "@capacitor/ios": "^9.1.0"
+    "@capacitor/ios": "^9.1.0",
+    "@capgo/capacitor-updater": "9.0.5"
   },
   "devDependencies": {
     "@capacitor/cli": "^9.1.0"

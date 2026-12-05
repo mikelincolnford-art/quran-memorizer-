@@ -16,6 +16,8 @@ jobs:
     environment: { name: github-pages, url: '${{ steps.deploy.outputs.page_url }}' }
     steps:
       - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - run: sed -i "s/webVersion: 0,/webVersion: $(git rev-list --count HEAD),/" www/config.js
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with: { path: www }
