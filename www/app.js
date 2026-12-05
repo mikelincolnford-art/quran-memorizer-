@@ -205,6 +205,7 @@ function syncPlayBtn() {
   $('#play').setAttribute('aria-label', st.active ? 'Pause' : 'Play');
   $('#hold').disabled = !st.active || !st.ready;
   if ('mediaSession' in navigator) navigator.mediaSession.playbackState = st.active ? 'playing' : 'paused';
+  syncWake();
 }
 function goAyah(i, autoplay = true) {
   if (!st.ayahs.length) return;
@@ -262,10 +263,10 @@ function releaseHold(silent) {
   st.held = false; holdBtn.classList.remove('held'); $('#hold-text').textContent = 'Hold';
   if (!silent && st.active && st.gapLeft <= 0) audio.play().catch(() => {});
 }
-holdBtn.addEventListener('pointerdown', e => { try { holdBtn.setPointerCapture(e.pointerId); } catch (_) {} pressHold(e); });
+holdBtn.addEventListener('pointerdown', e => { if (Plan.locked()) { e.preventDefault(); openLock(); return; } try { holdBtn.setPointerCapture(e.pointerId); } catch (_) {} pressHold(e); });
 ['pointerup', 'pointercancel', 'lostpointercapture'].forEach(ev => holdBtn.addEventListener(ev, () => releaseHold(false)));
 holdBtn.addEventListener('contextmenu', e => e.preventDefault());
-holdBtn.addEventListener('keydown', e => { if ((e.key === ' ' || e.key === 'Enter') && !e.repeat) { e.stopPropagation(); pressHold(e); } });
+holdBtn.addEventListener('keydown', e => { if ((e.key === ' ' || e.key === 'Enter') && !e.repeat) { if (Plan.locked()) { e.stopPropagation(); e.preventDefault(); openLock(); return; } e.stopPropagation(); pressHold(e); } });
 holdBtn.addEventListener('keyup', e => { if (e.key === ' ' || e.key === 'Enter') { e.stopPropagation(); e.preventDefault(); releaseHold(false); } });
 window.addEventListener('blur', () => releaseHold(false));
 
@@ -327,6 +328,61 @@ function scrollToAyah(i) {
   if (r.top < b.top + 40 || r.bottom > b.bottom - 40) box.scrollTo({top: box.scrollTop + r.top - b.top - b.height * 0.3, behavior: 'smooth'});
 }
 ['wheel', 'touchmove'].forEach(ev => $('#reader').addEventListener(ev, () => st.userScrollAt = performance.now(), {passive: true}));
+
+/* ---------- free month & one-time unlock (off in the free test version) ---------- */
+const CFG = Object.assign({version: '', paidMode: false, trialDays: 30, price: '$5'}, window.APP_CONFIG || {});
+const PREVIEW = location.hash === '#paid-preview'; // lets you see the locked screen while testing
+const DAY = 86400000;
+const store = {get: k => { try { return localStorage.getItem(k); } catch (e) { return null; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch (e) {} }};
+if (!store.get('qm-first-open')) store.set('qm-first-open', String(Date.now()));
+const Plan = {
+  paid: () => CFG.paidMode || PREVIEW,
+  unlocked: () => store.get(PREVIEW ? 'qm-preview-unlocked' : 'qm-unlocked') === 'yes',
+  daysLeft() { if (PREVIEW) return 0; return Math.max(0, Math.ceil(CFG.trialDays - (Date.now() - +store.get('qm-first-open')) / DAY)); },
+  locked() { return this.paid() && !this.unlocked() && this.daysLeft() <= 0; },
+  async buy() { // store version: replaced by the Google Play / App Store purchase
+    if (window.StorePurchase) return window.StorePurchase.buy();
+    if (PREVIEW) { store.set('qm-preview-unlocked', 'yes'); return true; }
+    toast('Purchases arrive with the store version.'); return false;
+  },
+  async restore() {
+    if (window.StorePurchase) return window.StorePurchase.restore();
+    toast(PREVIEW ? 'Preview: nothing to restore.' : 'Purchases arrive with the store version.'); return false;
+  }
+};
+function guard() { // true = allowed; otherwise shows the unlock screen
+  if (!Plan.locked()) return true;
+  openLock(); return false;
+}
+function openLock() {
+  $('#buy').textContent = `Unlock for ${CFG.price} — one time`;
+  $('#lock').hidden = false; $('#buy').focus();
+}
+function closeLock() { $('#lock').hidden = true; }
+function syncPlan() {
+  const locked = Plan.locked();
+  document.body.classList.toggle('locked', locked);
+  if (locked && S.repeatOn) { S.repeatOn = false; st.rep = 0; st.gapLeft = 0; save(); syncRepeat(); }
+  let line = `Version ${CFG.version}` + (PREVIEW ? ' · paid-mode preview' : '');
+  if (Plan.paid()) line += Plan.unlocked() ? ' · Full version unlocked' : locked ? ' · Free month ended' : ` · Free trial: ${Plan.daysLeft()} day${Plan.daysLeft() === 1 ? '' : 's'} left`;
+  else line += ' · All features free';
+  $('#plan-line').textContent = line;
+}
+$('#buy').addEventListener('click', async () => { if (await Plan.buy()) { closeLock(); syncPlan(); toast('Thank you! Repeat & Hold are unlocked.'); } });
+$('#restore').addEventListener('click', async () => { if (await Plan.restore()) { closeLock(); syncPlan(); toast('Purchase restored.'); } });
+$('#lock-close').addEventListener('click', closeLock);
+$('#lock').addEventListener('click', e => { if (e.target.id === 'lock') closeLock(); });
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && !$('#lock').hidden) closeLock(); });
+
+/* ---------- keep the screen on while playing ---------- */
+let wakeLock = null;
+async function syncWake() {
+  try {
+    if (st.active && S.wakelock !== false && 'wakeLock' in navigator) { if (!wakeLock) { wakeLock = await navigator.wakeLock.request('screen'); wakeLock.addEventListener('release', () => wakeLock = null); } }
+    else if (wakeLock) { await wakeLock.release(); wakeLock = null; }
+  } catch (e) { wakeLock = null; }
+}
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') syncWake(); });
 
 /* ---------- UI wiring ---------- */
 function setStatus(msg) { if (msg) $('#now-title').textContent = msg; else updateTitles(); }
@@ -390,15 +446,15 @@ function syncRepeat() {
   $('#gap').value = S.gap; $('#gap-val').textContent = S.gap + ' s';
   $('#rep-minus').disabled = S.repeatCount <= 1; $('#rep-plus').disabled = S.repeatCount >= 10;
 }
-$('#rep-toggle').addEventListener('click', () => { S.repeatOn = !S.repeatOn; if (!S.repeatOn) { st.rep = 0; st.gapLeft = 0; if (st.active && !st.held && audio.paused) audio.play().catch(() => {}); } save(); syncRepeat(); paint(true); });
-$('#rep-minus').addEventListener('click', () => { S.repeatCount = clamp(S.repeatCount - 1, 1, 10); st.rep = Math.min(st.rep, S.repeatCount - 1); save(); syncRepeat(); });
-$('#rep-plus').addEventListener('click', () => { S.repeatCount = clamp(S.repeatCount + 1, 1, 10); save(); syncRepeat(); });
-$('#gap').addEventListener('input', e => { S.gap = +e.target.value; save(); syncRepeat(); });
+$('#rep-toggle').addEventListener('click', () => { if (!guard()) return; S.repeatOn = !S.repeatOn; if (!S.repeatOn) { st.rep = 0; st.gapLeft = 0; if (st.active && !st.held && audio.paused) audio.play().catch(() => {}); } save(); syncRepeat(); paint(true); });
+$('#rep-minus').addEventListener('click', () => { if (!guard()) return; S.repeatCount = clamp(S.repeatCount - 1, 1, 10); st.rep = Math.min(st.rep, S.repeatCount - 1); save(); syncRepeat(); });
+$('#rep-plus').addEventListener('click', () => { if (!guard()) return; S.repeatCount = clamp(S.repeatCount + 1, 1, 10); save(); syncRepeat(); });
+$('#gap').addEventListener('input', e => { if (!guard()) { e.target.value = S.gap; return; } S.gap = +e.target.value; save(); syncRepeat(); });
 $('#speed').addEventListener('change', e => { S.speed = +e.target.value; audio.playbackRate = audio.defaultPlaybackRate = S.speed; save(); });
 
 // keyboard
 document.addEventListener('keydown', e => {
-  if (e.target.closest('input,select,textarea') || !$('#settings').hidden) return;
+  if (e.target.closest('input,select,textarea') || !$('#settings').hidden || !$('#lock').hidden) return;
   if (e.key === ' ') { e.preventDefault(); togglePlay(); }
   else if (e.key === 'ArrowRight') $('#next').click();
   else if (e.key === 'ArrowLeft') $('#prev').click();
@@ -426,6 +482,7 @@ function syncSettings() {
   const fs = S.fs || parseInt(getComputedStyle(document.documentElement).getPropertyValue('--fs')) || 40;
   $('#fsize').value = fs; $('#fsize-val').textContent = fs + ' px';
   $('#theme-day').setAttribute('aria-pressed', S.page === 'day'); $('#theme-night').setAttribute('aria-pressed', S.page === 'night');
+  $('#wakelock').checked = S.wakelock !== false; syncPlan();
   $('#hide-ahead').checked = S.hideAhead; $('#autoscroll').checked = S.autoscroll; $('#autonext').checked = S.autonext;
 }
 $('#presets').innerHTML = Object.entries(PRESETS).map(([name, cs]) => `<button type="button" data-p="${name}">${cs.map(c => `<i style="background:${c}"></i>`).join('')}&nbsp;${name}</button>`).join('');
@@ -438,6 +495,7 @@ $('#theme-night').addEventListener('click', () => { S.page = 'night'; S.base = S
 $('#hide-ahead').addEventListener('change', e => { S.hideAhead = e.target.checked; save(); applyLook(); });
 $('#autoscroll').addEventListener('change', e => { S.autoscroll = e.target.checked; save(); });
 $('#autonext').addEventListener('change', e => { S.autonext = e.target.checked; save(); });
+$('#wakelock').addEventListener('change', e => { S.wakelock = e.target.checked; save(); syncWake(); });
 $('#reset-colors').addEventListener('click', () => { S.colors = [...DEFAULT_COLORS]; S.base = S.page === 'night' ? '#7f8f93' : DEFAULT_BASE; save(); applyLook(); syncSettings(); });
 const openSettings = () => { syncSettings(); $('#settings').hidden = false; $('#settings-close').focus(); };
 const closeSettings = () => { $('#settings').hidden = true; $('#settings-btn').focus(); };
@@ -448,12 +506,14 @@ $('#settings').addEventListener('click', e => { if (e.target.id === 'settings') 
 document.addEventListener('keydown', e => { if (e.key === 'Escape' && !$('#settings').hidden) closeSettings(); });
 
 /* ---------- start ---------- */
-if ('serviceWorker' in navigator && location.protocol.startsWith('http')) navigator.serviceWorker.register('sw.js').catch(() => {});
+const NATIVE = !!window.Capacitor?.isNativePlatform?.();
+if (!NATIVE && 'serviceWorker' in navigator && location.protocol.startsWith('http')) navigator.serviceWorker.register('sw.js').catch(() => {});
 if (matchMedia('(max-width:600px)').matches) sInput.placeholder = 'Search surah…';
 applyLook();
 $('#speed').value = String(S.speed);
 if (!$('#speed').value) { S.speed = 1; $('#speed').value = '1'; }
 syncRepeat();
+syncPlan();
 fillSurahs();
 setReciters(window.RECITERS_FALLBACK || []);
 S.reciter = +$('#style').value;

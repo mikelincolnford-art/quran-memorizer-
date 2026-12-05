@@ -160,7 +160,21 @@
     <label class="check"><input type="checkbox" id="hide-ahead"> Memory test: hide words until they are recited</label>
     <label class="check"><input type="checkbox" id="autoscroll" checked> Keep the current ayah in view</label>
     <label class="check"><input type="checkbox" id="autonext"> Continue to the next surah at the end</label>
+    <label class="check"><input type="checkbox" id="wakelock" checked> Keep the screen on while playing</label>
+    <p id="plan-line" class="plan-line"></p>
     <div class="sheet-foot"><button id="reset-colors" class="ghost">Reset colours</button><button id="settings-done" class="primary">Done</button></div>
+  </div>
+</div>
+
+<div id="lock" class="sheet" hidden>
+  <div class="sheet-card lock-card" role="dialog" aria-modal="true" aria-labelledby="lock-title">
+    <div class="lock-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M7 10V7a5 5 0 0 1 10 0v3h1a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1v-9a1 1 0 0 1 1-1zm2 0h6V7a3 3 0 0 0-6 0z" fill="currentColor"/></svg></div>
+    <h2 id="lock-title">Unlock Repeat &amp; Hold</h2>
+    <p id="lock-text">Your free month has ended. Unlock ayah repeat, the pause between repeats and the Hold button with one payment. No subscription.</p>
+    <ul class="lock-list"><li>Repeat each ayah 1–10 times</li><li>Pause 0–15 s between repeats</li><li>Press &amp; hold to pause</li></ul>
+    <p class="note">Listening, follow-reading colours, speed and search stay free.</p>
+    <button id="buy" class="primary wide"></button>
+    <div class="sheet-foot"><button id="restore" class="ghost">Restore purchase</button><button id="lock-close" class="ghost">Not now</button></div>
   </div>
 </div>
 
@@ -168,6 +182,7 @@
 
 <script src="data/quran.js"></script>
 <script src="data/reciters.js"></script>
+<script src="config.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

@@ -1,0 +1,8 @@
+{
+  "appId": "com.mikelincolnford.quranmemorizer",
+  "appName": "Quran Memorizer",
+  "webDir": "www",
+  "backgroundColor": "#0f5c58",
+  "android": { "allowMixedContent": false },
+  "ios": { "contentInset": "never" }
+}
