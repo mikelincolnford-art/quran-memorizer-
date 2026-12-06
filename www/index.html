@@ -101,13 +101,19 @@
     <div class="rep-row">
       <button id="rep-toggle" class="toggle" aria-pressed="false">
         <svg viewBox="0 0 24 24"><path d="M17 3l4 4-4 4V8H7a3 3 0 0 0-3 3v1H2v-1a5 5 0 0 1 5-5h10zM7 21l-4-4 4-4v3h10a3 3 0 0 0 3-3v-1h2v1a5 5 0 0 1-5 5H7z" fill="currentColor"/></svg>
-        <span>Repeat<span class="long"> ayah</span></span>
+        <span>Repeat</span>
       </button>
-      <div class="stepper" role="group" aria-label="Times to play each ayah">
+      <div class="stepper" role="group" aria-label="How many times to play (∞ = nonstop)">
         <button id="rep-minus" aria-label="Fewer repeats">−</button>
         <output id="rep-count">3×</output>
         <button id="rep-plus" aria-label="More repeats">+</button>
       </div>
+    </div>
+    <div class="size-row" id="rep-size" role="group" aria-label="What to repeat">
+      <button type="button" data-size="1">1 ayah</button>
+      <button type="button" data-size="2">2 ayat</button>
+      <button type="button" data-size="5">5 ayat</button>
+      <button type="button" data-size="surah">Surah</button>
     </div>
     <label class="gap-row">
       <span>Pause<span class="long"> between</span></span>
@@ -173,7 +179,7 @@
     <div class="lock-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M7 10V7a5 5 0 0 1 10 0v3h1a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1v-9a1 1 0 0 1 1-1zm2 0h6V7a3 3 0 0 0-6 0z" fill="currentColor"/></svg></div>
     <h2 id="lock-title">Unlock Repeat &amp; Hold</h2>
     <p id="lock-text">Your free month has ended. Unlock ayah repeat, the pause between repeats and the Hold button with one payment. No subscription.</p>
-    <ul class="lock-list"><li>Repeat each ayah 1–10 times</li><li>Pause 0–15 s between repeats</li><li>Press &amp; hold to pause</li></ul>
+    <ul class="lock-list"><li>Repeat 1, 2 or 5 ayat, or the whole surah — 1–10 times or nonstop</li><li>Pause 0–15 s between repeats</li><li>Press &amp; hold to pause</li></ul>
     <p class="note">Listening, follow-reading colours, speed and search stay free.</p>
     <button id="buy" class="primary wide"></button>
     <div class="sheet-foot"><button id="restore" class="ghost">Restore purchase</button><button id="lock-close" class="ghost">Not now</button></div>

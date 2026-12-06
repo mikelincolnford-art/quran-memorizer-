@@ -16,7 +16,7 @@ const PRESETS = {
 };
 
 /* ---------- saved settings ---------- */
-const DEFAULTS = {reciter: 7, surah: 1, lang: 'en', speed: 1, repeatOn: false, repeatCount: 3, gap: 2,
+const DEFAULTS = {reciter: 7, surah: 1, lang: 'en', speed: 1, repeatOn: false, repeatCount: 3, repeatSize: 1, gap: 2, // repeatCount 0 = nonstop; repeatSize 1, 2, 5 or 'surah'
   colors: [...DEFAULT_COLORS], base: DEFAULT_BASE, uline: null, fs: null, page: 'day', hideAhead: false, autoscroll: true, autonext: false};
 let S = {...DEFAULTS};
 try { Object.assign(S, JSON.parse(localStorage.getItem('qm-settings') || '{}')); } catch (e) {}
@@ -74,7 +74,7 @@ function makeAudio() {
 let audio = makeAudio();
 const st = {surah: 0, ayahs: [], dur: 0, cur: 0, rep: 0, active: false, held: false, gapLeft: 0, gapTotal: 0,
   token: 0, ready: false, lastCur: -1, lastRep: -1, userScrollAt: 0, autoScrollAt: 0, lastKeep: 0, ended: false,
-  target: null, targetTries: 0, targetAt: 0, endTimer: null, fadeFrom: 0, forceKeep: false};
+  target: null, targetTries: 0, targetAt: 0, endTimer: null, blockStart: 0, fadeFrom: 0, forceKeep: false};
 let reciters = [];
 let wordEls = [], ayahEls = [];
 
@@ -183,7 +183,7 @@ async function loadSurah(s, {play = false, keepAyah = false} = {}) {
   if (st.surah !== s) { renderSurah(s); st.surah = s; }
   S.surah = s; save();
   $('#surah').value = s;
-  st.cur = wasAyah; st.rep = 0; st.lastCur = -1; st.lastRep = -1;
+  st.cur = wasAyah; st.blockStart = wasAyah; st.rep = 0; st.lastCur = -1; st.lastRep = -1;
   updateTitles();
   setStatus('Loading audio…');
   try {
@@ -266,7 +266,7 @@ function syncPlayBtn() {
 }
 function goAyah(i, autoplay = true) {
   if (!st.ayahs.length) return;
-  st.cur = clamp(i, 0, st.ayahs.length - 1); st.rep = 0; st.gapLeft = 0; st.ended = false;
+  st.cur = clamp(i, 0, st.ayahs.length - 1); st.rep = 0; st.gapLeft = 0; st.ended = false; st.blockStart = st.cur;
   seekTo(st.ayahs[st.cur].start);
   st.userScrollAt = 0;
   if (autoplay && !st.active) start();
@@ -280,11 +280,15 @@ function ayahAt(t) {
   while (lo < hi) { const m = (lo + hi + 1) >> 1; if (A[m].start <= t) lo = m; else hi = m - 1; }
   return lo;
 }
+/* What a repeat covers: 1, 2 or 5 ayat starting where you began, or the whole surah. */
+const nonstop = () => S.repeatCount === 0;
+const blockFirst = () => S.repeatSize === 'surah' ? 0 : st.blockStart;
+const blockLast = () => S.repeatSize === 'surah' ? st.ayahs.length - 1 : Math.min(st.blockStart + (+S.repeatSize || 1) - 1, st.ayahs.length - 1);
 function ayahEnded() {
   clearTimeout(st.endTimer); st.endTimer = null;
-  const count = S.repeatOn ? S.repeatCount : 1;
-  if (S.repeatOn && st.rep + 1 < count) {
+  if (S.repeatOn && (nonstop() || st.rep + 1 < S.repeatCount)) {
     st.rep++;
+    st.cur = blockFirst(); // back to the first ayah of the repeated part
     audio.volume = 0; // silent while jumping back, fades in again
     if (S.gap > 0) { audio.pause(); st.gapLeft = st.gapTotal = S.gap * 1000; seekTo(st.ayahs[st.cur].start); }
     else { seekTo(st.ayahs[st.cur].start); if (audio.paused && !st.held) audio.play().catch(() => {}); }
@@ -292,7 +296,8 @@ function ayahEnded() {
     return;
   }
   st.rep = 0;
-  audio.volume = 1; // moving on to the next ayah: full volume again after the short fade-out
+  audio.volume = 1; // moving on: full volume again after the short fade-out
+  if (S.repeatOn && S.repeatSize !== 'surah' && blockLast() + 1 < st.ayahs.length) st.blockStart = blockLast() + 1; // next group of ayat
   if (st.cur + 1 < st.ayahs.length) {
     st.cur++;
     if (audio.ended || audio.paused) { seekTo(st.ayahs[st.cur].start); if (!st.held) audio.play().catch(() => {}); }
@@ -338,7 +343,9 @@ function control(now) {
     } else if (settleSeek(now) && !audio.paused && !audio.seeking) {
       const t = audio.currentTime * 1000;
       if (st.fadeFrom === -1) st.fadeFrom = now; // seek finished: fade in
-      if (S.repeatOn) {
+      if (S.repeatOn && st.cur > blockLast()) st.blockStart = st.cur; // e.g. group size made smaller
+      if (S.repeatOn && st.cur < blockLast()) st.cur = Math.max(blockFirst(), Math.min(ayahAt(t), blockLast())); // inside the group: just follow
+      else if (S.repeatOn) {
         const left = st.ayahs[st.cur].end - t;
         if (left <= 0) ayahEnded();
         else {
@@ -397,7 +404,13 @@ function paint(force) {
   if (!seeking) $('#seek').value = st.dur ? Math.round(t / st.dur * 1000) : 0;
   $('#t-cur').textContent = fmt(t); $('#t-dur').textContent = fmt(st.dur);
   $('#ayah-label').textContent = `Ayah ${i + 1} of ${st.ayahs.length}`;
-  $('#rep-label').textContent = S.repeatOn ? `Reading ${st.rep + 1} of ${S.repeatCount}` + (inGap ? ` · next in ${Math.ceil(st.gapLeft / 1000)} s` : '') : '';
+  let repText = '';
+  if (S.repeatOn) {
+    const f = blockFirst(), l = blockLast();
+    const scope = S.repeatSize === 'surah' ? 'Surah' : f === l ? `Ayah ${f + 1}` : `Ayat ${f + 1}–${l + 1}`;
+    repText = `${scope} · reading ${st.rep + 1}` + (nonstop() ? ' · nonstop' : ` of ${S.repeatCount}`) + (inGap ? ` · next in ${Math.ceil(st.gapLeft / 1000)} s` : '');
+  }
+  $('#rep-label').textContent = repText;
   $('#gap-ring').style.strokeDashoffset = inGap ? 100 - (100 * st.gapLeft / st.gapTotal) : 100;
 }
 function keepInView(now) {
@@ -533,20 +546,27 @@ $('#seek').addEventListener('input', e => { seeking = true; const t = e.target.v
 $('#seek').addEventListener('change', e => {
   seeking = false; if (!st.ready) return;
   const t = e.target.value / 1000 * st.dur; seekTo(t);
-  st.cur = ayahAt(t); st.rep = 0; st.gapLeft = 0; st.ended = false; st.userScrollAt = 0; paint(true);
+  st.cur = ayahAt(t); st.rep = 0; st.gapLeft = 0; st.ended = false; st.blockStart = st.cur; st.userScrollAt = 0; paint(true);
 });
 
 // repeat layer
 function syncRepeat() {
   $('#rep-toggle').setAttribute('aria-pressed', S.repeatOn);
   $('.repeat-layer').classList.toggle('off', !S.repeatOn);
-  $('#rep-count').textContent = S.repeatCount + '×';
+  $('#rep-count').textContent = nonstop() ? '∞' : S.repeatCount + '×';
+  document.querySelectorAll('#rep-size button').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.size) === String(S.repeatSize)));
   $('#gap').value = S.gap; $('#gap-val').textContent = S.gap + ' s';
-  $('#rep-minus').disabled = S.repeatCount <= 1; $('#rep-plus').disabled = S.repeatCount >= 10;
+  $('#rep-minus').disabled = S.repeatCount === 1; $('#rep-plus').disabled = nonstop();
 }
-$('#rep-toggle').addEventListener('click', () => { if (!guard()) return; S.repeatOn = !S.repeatOn; if (!S.repeatOn) { st.rep = 0; st.gapLeft = 0; if (st.active && !st.held && audio.paused) audio.play().catch(() => {}); } save(); syncRepeat(); paint(true); });
-$('#rep-minus').addEventListener('click', () => { if (!guard()) return; S.repeatCount = clamp(S.repeatCount - 1, 1, 10); st.rep = Math.min(st.rep, S.repeatCount - 1); save(); syncRepeat(); });
-$('#rep-plus').addEventListener('click', () => { if (!guard()) return; S.repeatCount = clamp(S.repeatCount + 1, 1, 10); save(); syncRepeat(); });
+$('#rep-toggle').addEventListener('click', () => { if (!guard()) return; S.repeatOn = !S.repeatOn; st.blockStart = st.cur; st.rep = 0; if (!S.repeatOn) { st.rep = 0; st.gapLeft = 0; if (st.active && !st.held && audio.paused) audio.play().catch(() => {}); } save(); syncRepeat(); paint(true); });
+$('#rep-minus').addEventListener('click', () => { if (!guard()) return; S.repeatCount = nonstop() ? 10 : clamp(S.repeatCount - 1, 1, 10); st.rep = Math.min(st.rep, S.repeatCount - 1); save(); syncRepeat(); });
+$('#rep-plus').addEventListener('click', () => { if (!guard()) return; S.repeatCount = S.repeatCount >= 10 ? 0 : S.repeatCount + 1; save(); syncRepeat(); }); // after 10 comes ∞ (nonstop)
+$('#rep-size').addEventListener('click', e => {
+  const b = e.target.closest('button[data-size]'); if (!b || !guard()) return;
+  S.repeatSize = b.dataset.size === 'surah' ? 'surah' : +b.dataset.size;
+  if (!S.repeatOn) S.repeatOn = true; // choosing what to repeat switches repeat on
+  st.blockStart = st.cur; st.rep = 0; save(); syncRepeat(); paint(true);
+});
 $('#gap').addEventListener('input', e => { if (!guard()) { e.target.value = S.gap; return; } S.gap = +e.target.value; save(); syncRepeat(); });
 $('#speed').addEventListener('change', e => { S.speed = +e.target.value; audio.playbackRate = audio.defaultPlaybackRate = S.speed; save(); });
 
