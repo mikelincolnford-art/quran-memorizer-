@@ -27,4 +27,6 @@ jobs:
         run: |
           gh release view web-latest >/dev/null 2>&1 || gh release create web-latest --prerelease --title "web-0" --notes "Over-the-air app update used by installed phone apps."
           gh release upload web-latest www.zip --clobber
-          gh release edit web-latest --title "web-${BUILD_NUMBER}" --notes "Over-the-air app update, build ${BUILD_NUMBER}."
+          SHA=$(sha256sum www.zip | cut -d' ' -f1)
+          # the phone app reads the build number from the title and the sha256 from the notes
+          gh release edit web-latest --title "web-${BUILD_NUMBER}" --notes "Over-the-air app update, build ${BUILD_NUMBER}. sha256: ${SHA}"

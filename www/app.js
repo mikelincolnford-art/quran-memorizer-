@@ -630,26 +630,41 @@ document.addEventListener('keydown', e => { if (e.key === 'Escape' && !$('#setti
 /* ---------- over-the-air updates (phone app only) ---------- */
 // New app screens are published to the GitHub release "web-latest" (www.zip). The phone app checks it,
 // downloads in the background and switches to it on the next start (or right away with "Restart now").
-let lastUpdateCheck = 0, readyBundle = null;
-async function checkForUpdate() {
-  if (!Updater || !CFG.updateRepo || Date.now() - lastUpdateCheck < 30 * 60000) return;
-  lastUpdateCheck = Date.now();
+let lastUpdateCheck = 0, readyBundle = null, checking = false;
+function updStatus(msg) { const el = $('#update-status'); if (el) el.textContent = msg; }
+async function checkForUpdate(manual) {
+  if (!Updater || !CFG.updateRepo || checking) return;
+  if (!manual && Date.now() - lastUpdateCheck < 30 * 60000) return;
+  lastUpdateCheck = Date.now(); checking = true;
   try {
+    if (readyBundle) { updStatus('An update is downloaded and ready.'); $('#update-bar').hidden = false; return; }
+    updStatus('Checking for updates…');
     const r = await fetch(`https://api.github.com/repos/${CFG.updateRepo}/releases/tags/web-latest`, {cache: 'no-store'});
-    if (!r.ok) return;
+    if (!r.ok) throw Error('update server answered ' + r.status);
     const j = await r.json(), latest = parseInt(String(j.name || '').replace(/\D/g, ''), 10);
     const zip = (j.assets || []).find(a => a.name === 'www.zip');
-    if (!zip || !latest || latest <= (+CFG.webVersion || 0)) return;
-    const bundle = await Updater.download({version: String(latest), url: zip.browser_download_url});
+    const sha = (String(j.body || '').match(/sha256:\s*([0-9a-f]{64})/i) || [])[1];
+    if (!zip || !latest || !sha) throw Error('no update file published yet');
+    if (latest <= (+CFG.webVersion || 0)) { updStatus(`You have the latest version (build ${CFG.webVersion}).`); return; }
+    updStatus(`Downloading build ${latest}…`);
+    // version uses the same 0.9.N form as the installed app; the checksum proves the file arrived intact
+    const bundle = await Updater.download({version: `0.9.${latest}`, url: zip.browser_download_url, checksum: sha.toLowerCase()});
     await Updater.next({id: bundle.id}); // used automatically next time the app starts
     readyBundle = bundle; $('#update-bar').hidden = false;
-  } catch (e) { console.warn('update check failed', e); }
+    updStatus(`Build ${latest} is ready — restart the app to use it.`);
+  } catch (e) {
+    console.warn('update check failed', e);
+    updStatus('Update check failed: ' + (e && e.message ? e.message : e));
+    if (manual) toast('Could not check for updates. Check your internet connection.');
+  } finally { checking = false; }
 }
 $('#update-now').addEventListener('click', () => { if (readyBundle) { stop(); Updater.set({id: readyBundle.id}).catch(() => toast('Update will be used next time you open the app.')); } });
 $('#update-later').addEventListener('click', () => { $('#update-bar').hidden = true; toast('The update will be used next time you open the app.'); });
 if (Updater) {
-  setTimeout(checkForUpdate, 4000);
-  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') checkForUpdate(); });
+  setTimeout(() => checkForUpdate(false), 4000);
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') checkForUpdate(false); });
+  $('#update-check').hidden = false;
+  $('#update-check').addEventListener('click', () => checkForUpdate(true));
 }
 
 /* ---------- start ---------- */
